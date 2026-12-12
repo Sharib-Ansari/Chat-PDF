@@ -34,26 +34,37 @@ def reset_document_state():
     st.session_state.process_warning = None
 
 
+def clear_chat_history():
+    """Clear chat messages while keeping the processed PDF and FAISS index."""
+    st.session_state.chat_history = []
+
+
 def render_sources(sources):
     """Display expandable source filenames, page numbers, and text excerpts."""
     if not sources:
         return
 
-    with st.expander("Sources"):
+    with st.expander(f"Sources ({len(sources)} retrieved excerpts)"):
         for idx, item in enumerate(sources, start=1):
+            if idx > 1:
+                st.divider()
             st.markdown(
-                f"**Source {idx}:** `{item['source']}` — Page {item['page']}"
+                f"**Source {idx}:** `{item['source']}` — **Page {item['page']}**"
             )
             st.caption(item["text"])
 
 
 def main():
-    st.set_page_config(page_title="Chat with PDF", page_icon="📄")
+    st.set_page_config(
+        page_title="Chat with PDF",
+        page_icon="📄",
+        layout="centered",
+    )
     init_session_state()
 
     # --- Sidebar: Upload & Processing Controls ---
-    st.sidebar.title("Chat with PDF")
-    st.sidebar.write("Upload a PDF document and process it before chatting.")
+    st.sidebar.title("📄 Chat with PDF")
+    st.sidebar.caption("Upload a text-based PDF, process it, and ask questions.")
 
     uploaded_file = st.sidebar.file_uploader(
         "Upload a PDF file",
@@ -75,16 +86,26 @@ def main():
     else:
         st.sidebar.info("No PDF uploaded yet.")
 
-    process_clicked = st.sidebar.button(
+    col1, col2 = st.sidebar.columns(2)
+    process_clicked = col1.button(
         "Process PDF",
         disabled=(uploaded_file is None),
+        use_container_width=True,
+    )
+    col2.button(
+        "Clear Chat",
+        disabled=(len(st.session_state.chat_history) == 0),
+        on_click=clear_chat_history,
+        use_container_width=True,
     )
 
     # Run extraction, chunking, embedding, and FAISS indexing when clicked.
     if process_clicked and uploaded_file is not None:
         reset_document_state()
         with st.sidebar:
-            with st.spinner("Extracting text and building search index..."):
+            with st.spinner(
+                "Reading PDF, splitting into chunks, and building FAISS index..."
+            ):
                 try:
                     pages = extract_pages(uploaded_file)
                     if not pages:
@@ -105,6 +126,8 @@ def main():
                         f"Unexpected error while processing PDF: {exc}"
                     )
 
+    st.sidebar.divider()
+
     # Show current processing status in the sidebar.
     if st.session_state.process_error:
         st.sidebar.error(st.session_state.process_error)
@@ -121,10 +144,11 @@ def main():
         st.sidebar.info("Status: Waiting for a PDF file.")
 
     # --- Main Area: Heading, Welcome Message, and Chat Interface ---
-    st.title("Chat with PDF")
+    st.title("📄 Chat with PDF")
     st.write(
         "Upload a PDF in the sidebar, click **Process PDF**, and ask questions "
-        "about its content. Every answer uses retrieved PDF excerpts and shows sources."
+        "about its content. Answers are generated from retrieved PDF excerpts "
+        "with source page references."
     )
 
     is_ready = st.session_state.faiss_index is not None
@@ -144,29 +168,34 @@ def main():
         disabled=(not is_ready),
     )
 
-    if question:
+    if question is not None:
+        clean_question = question.strip()
+        if not clean_question:
+            st.warning("Please enter a non-empty question.")
+            return
+
         if not is_ready:
             st.warning("Please upload and process a PDF before asking a question.")
             return
 
         # Show the user's question right away and save it to chat history.
         st.session_state.chat_history.append(
-            {"role": "user", "content": question, "sources": []}
+            {"role": "user", "content": clean_question, "sources": []}
         )
         with st.chat_message("user"):
-            st.write(question)
+            st.write(clean_question)
 
         # Search FAISS using the saved index and ask Gemini for a grounded answer.
         with st.chat_message("assistant"):
             try:
-                with st.spinner("Searching PDF and generating answer..."):
+                with st.spinner("Searching PDF excerpts and generating Gemini answer..."):
                     retrieved_chunks = search_chunks(
-                        question,
+                        clean_question,
                         st.session_state.faiss_index,
                         st.session_state.chunks,
                         top_k=3,
                     )
-                    answer = generate_answer(question, retrieved_chunks)
+                    answer = generate_answer(clean_question, retrieved_chunks)
 
                 st.write(answer)
                 render_sources(retrieved_chunks)
@@ -178,6 +207,7 @@ def main():
                         "sources": retrieved_chunks,
                     }
                 )
+                st.rerun()
             except (ValueError, RuntimeError) as exc:
                 st.error(f"Could not generate an answer: {exc}")
             except Exception as exc:
