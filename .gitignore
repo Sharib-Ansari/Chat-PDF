@@ -1,0 +1,9 @@
+# Environment variables (secrets such as API keys)
+.env
+
+# Python virtual environment
+.venv/
+
+# Python bytecode cache
+__pycache__/
+*.pyc
